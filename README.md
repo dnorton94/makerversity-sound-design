@@ -1,6 +1,42 @@
-# Four-wall 3D room
+# Makerversity Sound Design
 
-Open `index.html` in a modern browser. It shows an empty, isometric room with four full-height interactive walls. The scene uses Three.js from a CDN, so an internet connection is needed on first load.
+An interactive 3D room-planning tool that helps event organisers explore speaker placement, sound coverage, wall reflections, volume, and predicted attendee experience.
+
+## Installation
+
+### Requirements
+
+- A modern browser with WebGL and Web Audio support
+- Git
+- An internet connection to load Three.js from the jsDelivr CDN
+- Python 3 or Node.js to run a local web server
+
+### Run locally
+
+Clone the repository:
+
+```bash
+git clone https://github.com/dnorton94/makerversity-sound-design.git
+cd makerversity-sound-design
+```
+
+Start a local server with either Python:
+
+```bash
+python -m http.server 8000
+```
+
+Or Node.js:
+
+```bash
+npx serve .
+```
+
+For the Python server, open [http://localhost:8000](http://localhost:8000) in your browser. The Node.js command prints the appropriate local address in the terminal.
+
+No package installation or build step is required. The application is contained in `index.html`.
+
+## Features
 
 - Scroll to zoom
 - Drag to rotate around the room
@@ -17,3 +53,7 @@ Open `index.html` in a modern browser. It shows an empty, isometric room with fo
 - During playback, each person's clothing gently flashes green for good coverage, amber for caution, or red when sound is too weak or too strong. Pausing restores their normal clothing colour.
 
 The acoustic view is an illustrative, frequency-scaled model rather than an engineering-grade prediction or SPL measurement.
+
+## License
+
+This project is available under the [MIT License](LICENSE).
