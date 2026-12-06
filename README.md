@@ -49,8 +49,10 @@ No package installation or build step is required. The application is contained 
 - Play or pause the generated music from the toolbar
 - Speaker positions drive a simple coverage map: green is reasonably even, amber needs attention, and red is likely too quiet or too loud. Speaker interference and first-order wall reflections are included underneath.
 - Speakers use a front-facing cardioid-style pattern: strong coverage in front, reduced coverage at the sides, and limited sound behind. The green arrow marks the front, and rotating a speaker rotates its coverage.
-- The volume slider changes the generated music level, acoustic coverage, and attendee experience together.
+- The output slider uses estimated decibels (60–110 dB) and changes the generated music level, acoustic coverage, and attendee experience together.
 - During playback, each person's clothing gently flashes green for good coverage, amber for caution, or red when sound is too weak or too strong. Pausing restores their normal clothing colour.
+
+People are recalculated continuously from their current position, speaker count, distance and direction, interference, reflections, and selected output dB. Multiple speakers are combined rather than averaged, so adding, moving, rotating, or removing a speaker changes the result. The displayed levels are uncalibrated planning estimates—not sound-level-meter readings, hearing-safety certification, or regulatory compliance evidence.
 
 The acoustic view is an illustrative, frequency-scaled model rather than an engineering-grade prediction or SPL measurement.
 

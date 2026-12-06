@@ -73,10 +73,10 @@
 </head>
 <body>
   <div class="label">Drag empty space to look around · Drag equipment to move it · Click walls to hide/show</div>
-  <div class="legend"><strong>Sound coverage</strong><br><span class="scale"></span>Good · Caution · Poor<br>People flash their predicted experience<br>Arrows show the front of each speaker</div>
+  <div class="legend"><strong>Estimated sound coverage</strong><br><span class="scale"></span>Good · Caution · Poor<br>People update as they move<br>dB values are planning estimates, not measurements</div>
   <div class="toolbar">
     <button id="music">▶ Play music</button>
-    <label class="volume-control">Volume <input id="volume" type="range" min="0" max="100" value="65"><span id="volume-value">65%</span></label>
+    <label class="volume-control">Output <input id="volume" type="range" min="60" max="110" value="90"><span id="volume-value">90 dB</span></label>
     <button id="add-deck">＋ DJ deck</button>
     <button id="add-speaker">＋ Speaker</button>
     <button id="add-person">＋ Person</button>
@@ -321,7 +321,7 @@
     let musicPlaying = false;
     let beatTimer = null;
     let beatIndex = 0;
-    let masterVolume = .65;
+    let sourceDb = 90;
     const musicButton = document.querySelector('#music');
     const volumeSlider = document.querySelector('#volume');
     const volumeValue = document.querySelector('#volume-value');
@@ -329,7 +329,7 @@
     function buildMusic() {
       audioContext = new AudioContext();
       musicBus = audioContext.createGain();
-      musicBus.gain.value = .22 * masterVolume;
+      musicBus.gain.value = audibleGainFromDb(sourceDb);
       const compressor = audioContext.createDynamicsCompressor();
       musicBus.connect(compressor).connect(audioContext.destination);
 
@@ -391,13 +391,18 @@
     });
 
     volumeSlider.addEventListener('input', () => {
-      masterVolume = Number(volumeSlider.value) / 100;
-      volumeValue.textContent = `${volumeSlider.value}%`;
-      soundUniforms.uVolume.value = masterVolume * 2;
+      sourceDb = Number(volumeSlider.value);
+      volumeValue.textContent = `${sourceDb} dB`;
+      soundUniforms.uSourceDb.value = sourceDb;
       if (musicBus && audioContext) {
-        musicBus.gain.setTargetAtTime(.22 * masterVolume, audioContext.currentTime, .035);
+        musicBus.gain.setTargetAtTime(audibleGainFromDb(sourceDb), audioContext.currentTime, .035);
       }
     });
+
+    function audibleGainFromDb(db) {
+      const normalised = THREE.MathUtils.clamp((db - 60) / 50, 0, 1);
+      return .015 + .3 * normalised * normalised;
+    }
 
     const grid = new THREE.GridHelper(12, 12, 0x865f3f, 0x865f3f);
     grid.position.y = 0.006;
@@ -409,7 +414,7 @@
     const soundUniforms = {
       uTime: { value: 0 },
       uActivity: { value: .16 },
-      uVolume: { value: masterVolume * 2 },
+      uSourceDb: { value: sourceDb },
       uSpeakerCount: { value: 0 },
       uSpeakers: { value: Array.from({ length: MAX_SPEAKERS }, () => new THREE.Vector2()) },
       uDirections: { value: Array.from({ length: MAX_SPEAKERS }, () => new THREE.Vector2(0, 1)) },
@@ -434,7 +439,7 @@
           #define MAX_SPEAKERS 8
           uniform float uTime;
           uniform float uActivity;
-          uniform float uVolume;
+          uniform float uSourceDb;
           uniform int uSpeakerCount;
           uniform vec2 uSpeakers[MAX_SPEAKERS];
           uniform vec2 uDirections[MAX_SPEAKERS];
@@ -466,17 +471,20 @@
               combined += wave(point, vec2(source.x, -uRoom.y - source.y), vec2(direction.x, -direction.y), .52);
               combined += wave(point, vec2(source.x,  uRoom.y - source.y), vec2(direction.x, -direction.y), .52);
             }
-            float level = length(combined) / max(float(uSpeakerCount), 1.0) * uVolume;
-            float tooQuiet = 1.0 - smoothstep(.13, .3, level);
-            float tooLoud = smoothstep(.72, 1.18, level);
+            // Sum speakers instead of averaging them: additional speakers can
+            // reinforce or cancel one another and must change the result.
+            float relativeLevel = length(combined);
+            float levelDb = uSourceDb + 20.0 * log(max(relativeLevel / .86, .001)) / log(10.0);
+            float tooQuiet = 1.0 - smoothstep(65.0, 75.0, levelDb);
+            float tooLoud = smoothstep(92.0, 98.0, levelDb);
             float poor = max(tooQuiet, tooLoud);
-            float caution = smoothstep(.04, .38, abs(level - .48));
+            float caution = smoothstep(3.0, 11.0, abs(levelDb - 83.5));
             vec3 goodColour = vec3(.08, .72, .28);
             vec3 cautionColour = vec3(1.0, .63, .05);
             vec3 poorColour = vec3(.92, .12, .08);
             vec3 colour = mix(goodColour, cautionColour, caution);
             colour = mix(colour, poorColour, poor);
-            colour *= .9 + .1 * sin(level * 16.0 - uTime * 5.4);
+            colour *= .9 + .1 * sin(relativeLevel * 16.0 - uTime * 5.4);
             float edgeFade = smoothstep(0.0, .035, min(min(vUv.x, 1.0-vUv.x), min(vUv.y, 1.0-vUv.y)));
             gl_FragColor = vec4(colour, .52 * edgeFade * (.72 + .28 * uActivity) * step(.5, float(uSpeakerCount)));
           }
@@ -654,12 +662,15 @@
         addWave(sourceX, depth - sourceZ, directionX, -directionZ, .52);
       });
 
-      return Math.hypot(real, imaginary) / speakers.length * masterVolume * 2;
+      // Preserve the combined level so adding and repositioning speakers has
+      // a real effect instead of being cancelled by speaker-count averaging.
+      const relativeLevel = Math.hypot(real, imaginary);
+      return THREE.MathUtils.clamp(sourceDb + 20 * Math.log10(Math.max(relativeLevel / .86, .001)), 30, 120);
     }
 
-    function experienceColour(level) {
-      if (level < .22 || level > .95) return 0xef4f43;
-      if (level < .32 || level > .72) return 0xffb52e;
+    function experienceColour(levelDb) {
+      if (levelDb < 65 || levelDb > 98) return 0xef4f43;
+      if (levelDb < 75 || levelDb > 92) return 0xffb52e;
       return 0x35c96f;
     }
 
@@ -679,7 +690,9 @@
       movableObjects.filter(object => object.name === 'Person').forEach(person => {
         const material = person.userData.experienceMaterial;
         if (musicPlaying) {
-          const colour = experienceColour(acousticLevelAt(person.position, speakers));
+          const personDb = acousticLevelAt(person.position, speakers);
+          const colour = experienceColour(personDb);
+          person.userData.estimatedDb = personDb;
           material.color.setHex(colour);
           material.emissive.setHex(colour);
           material.emissiveIntensity = flash;
