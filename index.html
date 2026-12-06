@@ -1,0 +1,695 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Four-Wall Room</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+    body { background: #e9e8e2; font-family: Inter, system-ui, sans-serif; }
+    canvas { display: block; }
+    .label {
+      position: fixed;
+      top: 18px;
+      left: 18px;
+      z-index: 2;
+      padding: 10px 14px;
+      border: 1px solid rgba(255,255,255,.18);
+      border-radius: 999px;
+      color: rgba(38,42,40,.72);
+      background: rgba(255,255,255,.68);
+      backdrop-filter: blur(12px);
+      font-size: 13px;
+      letter-spacing: .02em;
+      user-select: none;
+    }
+    .toolbar {
+      position: fixed;
+      left: 50%;
+      bottom: 20px;
+      z-index: 3;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      width: min(680px, calc(100% - 28px));
+      transform: translateX(-50%);
+      padding: 10px;
+      border: 1px solid rgba(30,35,32,.14);
+      border-radius: 16px;
+      background: rgba(255,255,255,.8);
+      box-shadow: 0 10px 30px rgba(40,35,28,.14);
+      backdrop-filter: blur(14px);
+    }
+    button {
+      border: 1px solid rgba(30,35,32,.16);
+      border-radius: 10px;
+      padding: 9px 12px;
+      color: #30332f;
+      background: #fff;
+      font: 600 12px/1 system-ui, sans-serif;
+      cursor: pointer;
+    }
+    button:hover { background: #f0eee8; }
+    button:disabled { opacity: .38; cursor: default; }
+    .legend {
+      position: fixed;
+      right: 18px;
+      top: 18px;
+      z-index: 2;
+      padding: 10px 12px;
+      border-radius: 12px;
+      color: #424640;
+      background: rgba(255,255,255,.78);
+      font-size: 11px;
+      line-height: 1.5;
+      backdrop-filter: blur(12px);
+    }
+    .scale { display: inline-block; width: 84px; height: 7px; margin-right: 6px; border-radius: 9px; background: linear-gradient(90deg,#35c96f,#ffc247,#ef4f43); }
+    .volume-control { display: flex; align-items: center; gap: 7px; padding: 0 5px; color: #424640; font: 600 12px/1 system-ui, sans-serif; }
+    input[type="range"] { width: 105px; accent-color: #35a967; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="label">Drag empty space to look around · Drag equipment to move it · Click walls to hide/show</div>
+  <div class="legend"><strong>Sound coverage</strong><br><span class="scale"></span>Good · Caution · Poor<br>People flash their predicted experience<br>Arrows show the front of each speaker</div>
+  <div class="toolbar">
+    <button id="music">▶ Play music</button>
+    <label class="volume-control">Volume <input id="volume" type="range" min="0" max="100" value="65"><span id="volume-value">65%</span></label>
+    <button id="add-deck">＋ DJ deck</button>
+    <button id="add-speaker">＋ Speaker</button>
+    <button id="add-person">＋ Person</button>
+    <button class="selection-control" id="rotate-left" disabled>↺ Rotate</button>
+    <button class="selection-control" id="rotate-right" disabled>↻ Rotate</button>
+    <button class="selection-control" id="remove" disabled>Remove</button>
+  </div>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xe9e8e2);
+
+    const camera = new THREE.OrthographicCamera(-8, 8, 6, -6, 0.1, 100);
+    camera.position.set(12, 10, 14);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setSize(innerWidth, innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    document.body.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 2.1, 0);
+    controls.enableDamping = true;
+    controls.enableRotate = true;
+    controls.enablePan = false;
+    controls.rotateSpeed = 0.65;
+    controls.minPolarAngle = Math.PI * 0.18;
+    controls.maxPolarAngle = Math.PI * 0.47;
+    controls.minZoom = 0.75;
+    controls.maxZoom = 1.8;
+
+    const room = new THREE.Group();
+    scene.add(room);
+
+    const width = 12;
+    const depth = 10;
+    const height = 5;
+    const thickness = 0.22;
+
+    const floorMaterial = new THREE.MeshStandardMaterial({ color: 0xc59b68, roughness: 0.8 });
+    const wallMaterial = new THREE.MeshStandardMaterial({ color: 0xe5e5dc, roughness: 0.92 });
+    const trimMaterial = new THREE.MeshStandardMaterial({ color: 0x765238, roughness: 0.72 });
+    const clickableWalls = [];
+    const movableObjects = [];
+    let selectedObject = null;
+    let selectionHelper = null;
+
+    function box(name, size, position, material = wallMaterial) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), material);
+      mesh.name = name;
+      mesh.position.set(...position);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      room.add(mesh);
+      return mesh;
+    }
+
+    box('floor', [width + .7, thickness, depth + .7], [0, -thickness / 2, 0], trimMaterial);
+    box('wood floor', [width, .08, depth], [0, .01, 0], floorMaterial);
+    function wall(name, size, position) {
+      const material = wallMaterial.clone();
+      material.transparent = true;
+      const mesh = box(name, size, position, material);
+      mesh.userData.hidden = false;
+      clickableWalls.push(mesh);
+      return mesh;
+    }
+
+    wall('back wall', [width, height, thickness], [0, height / 2, -depth / 2]);
+    wall('front wall', [width, height, thickness], [0, height / 2, depth / 2]);
+    wall('left wall', [thickness, height, depth], [-width / 2, height / 2, 0]);
+    wall('right wall', [thickness, height, depth], [width / 2, height / 2, 0]);
+
+    // Dark timber skirting around all four walls.
+    box('back skirting', [width, .18, .12], [0, .14, -depth / 2 + .12], trimMaterial);
+    box('front skirting', [width, .18, .12], [0, .14, depth / 2 - .12], trimMaterial);
+    box('left skirting', [.12, .18, depth], [-width / 2 + .12, .14, 0], trimMaterial);
+    box('right skirting', [.12, .18, depth], [width / 2 - .12, .14, 0], trimMaterial);
+
+    const darkMaterial = new THREE.MeshStandardMaterial({ color: 0x171a1c, roughness: 0.48, metalness: 0.25 });
+    const metalMaterial = new THREE.MeshStandardMaterial({ color: 0x82898c, roughness: 0.3, metalness: 0.72 });
+    const accentMaterial = new THREE.MeshStandardMaterial({ color: 0x5fd1bd, roughness: 0.4, emissive: 0x163a34 });
+
+    function part(parent, size, position, material, radius = 0) {
+      const geometry = radius
+        ? new THREE.CylinderGeometry(radius, radius, size[1], 28)
+        : new THREE.BoxGeometry(...size);
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.position.set(...position);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      parent.add(mesh);
+      return mesh;
+    }
+
+    function finishMovable(object, name) {
+      object.name = name;
+      object.userData.movable = true;
+      object.position.set(0, 0.08, 0);
+      room.add(object);
+      placeInAvailableSpace(object);
+      movableObjects.push(object);
+      selectObject(object);
+    }
+
+    function collisionBox(object) {
+      return new THREE.Box3().setFromObject(object).expandByScalar(.08);
+    }
+
+    function collidesWithAnother(object) {
+      const box = collisionBox(object);
+      return movableObjects.some(other => other !== object && box.intersectsBox(collisionBox(other)));
+    }
+
+    function placeInAvailableSpace(object) {
+      const spots = [];
+      for (let z = -3.5; z <= 3.5; z += 1.25) {
+        for (let x = -4.5; x <= 4.5; x += 1.25) spots.push([x, z]);
+      }
+      for (const [x, z] of spots) {
+        object.position.set(x, .08, z);
+        keepInsideWalls(object);
+        if (!collidesWithAnother(object)) return;
+      }
+      object.position.set(0, .08, 0);
+    }
+
+    function createDeck() {
+      const deck = new THREE.Group();
+      part(deck, [3.4, .28, 1.35], [0, .72, 0], darkMaterial);
+      part(deck, [2.2, .55, .82], [0, .35, 0], metalMaterial);
+      [-1.1, 1.1].forEach(x => {
+        part(deck, [0, .08, 0], [x, .9, 0], darkMaterial, .46);
+        part(deck, [.16, .12, .55], [x, .95, 0], accentMaterial);
+      });
+      for (let i = -2; i <= 2; i++) part(deck, [.09, .12, .5], [i * .23, .91, .15], metalMaterial);
+      finishMovable(deck, 'DJ deck');
+    }
+
+    function createSpeaker() {
+      const speaker = new THREE.Group();
+      part(speaker, [1.15, 2.35, 1.05], [0, 1.18, 0], darkMaterial);
+      part(speaker, [0, .08, 0], [0, 1.48, .54], new THREE.MeshStandardMaterial({ color: 0x25292b }), .34);
+      part(speaker, [0, .08, 0], [0, .72, .54], new THREE.MeshStandardMaterial({ color: 0x25292b }), .23);
+      const directionArrow = new THREE.ArrowHelper(
+        new THREE.Vector3(0, 0, 1),
+        new THREE.Vector3(0, .18, .62),
+        1.05,
+        0x35c96f,
+        .28,
+        .18
+      );
+      directionArrow.name = 'Speaker front';
+      speaker.add(directionArrow);
+      finishMovable(speaker, 'Speaker');
+    }
+
+    function createPerson() {
+      const person = new THREE.Group();
+      const clothingColours = [0x4777b8, 0xc2604d, 0x5a8b62, 0x8a62a8, 0xc18a3c];
+      const clothing = new THREE.MeshStandardMaterial({
+        color: clothingColours[movableObjects.length % clothingColours.length],
+        roughness: .82
+      });
+      const skin = new THREE.MeshStandardMaterial({ color: 0xb98262, roughness: .9 });
+      const trousers = new THREE.MeshStandardMaterial({ color: 0x28313a, roughness: .88 });
+      part(person, [.24, .75, .26], [-.16, .43, 0], trousers);
+      part(person, [.24, .75, .26], [.16, .43, 0], trousers);
+      part(person, [.72, .78, .38], [0, 1.15, 0], clothing);
+      part(person, [.17, .72, .18], [-.46, 1.16, 0], skin);
+      part(person, [.17, .72, .18], [.46, 1.16, 0], skin);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(.25, 20, 16), skin);
+      head.position.set(0, 1.78, 0);
+      head.castShadow = true;
+      person.add(head);
+      clothing.emissive.setHex(0x35c96f);
+      clothing.emissiveIntensity = 0;
+      person.userData.experienceMaterial = clothing;
+      person.userData.originalClothingColour = clothing.color.getHex();
+      finishMovable(person, 'Person');
+    }
+
+    function selectObject(object) {
+      selectedObject = object;
+      if (selectionHelper) scene.remove(selectionHelper);
+      selectionHelper = object ? new THREE.BoxHelper(object, 0x28b9a2) : null;
+      if (selectionHelper) scene.add(selectionHelper);
+      document.querySelectorAll('.selection-control').forEach(button => button.disabled = !object);
+    }
+
+    document.querySelector('#add-deck').addEventListener('click', createDeck);
+    document.querySelector('#add-speaker').addEventListener('click', createSpeaker);
+    document.querySelector('#add-person').addEventListener('click', createPerson);
+    document.querySelector('#rotate-left').addEventListener('click', () => {
+      if (selectedObject) {
+        const oldRotation = selectedObject.rotation.y;
+        const oldPosition = selectedObject.position.clone();
+        selectedObject.rotation.y += Math.PI / 8;
+        keepInsideWalls(selectedObject);
+        if (collidesWithAnother(selectedObject)) {
+          selectedObject.rotation.y = oldRotation;
+          selectedObject.position.copy(oldPosition);
+        }
+      }
+    });
+    document.querySelector('#rotate-right').addEventListener('click', () => {
+      if (selectedObject) {
+        const oldRotation = selectedObject.rotation.y;
+        const oldPosition = selectedObject.position.clone();
+        selectedObject.rotation.y -= Math.PI / 8;
+        keepInsideWalls(selectedObject);
+        if (collidesWithAnother(selectedObject)) {
+          selectedObject.rotation.y = oldRotation;
+          selectedObject.position.copy(oldPosition);
+        }
+      }
+    });
+    document.querySelector('#remove').addEventListener('click', () => {
+      if (!selectedObject) return;
+      room.remove(selectedObject);
+      movableObjects.splice(movableObjects.indexOf(selectedObject), 1);
+      selectObject(null);
+    });
+
+    let audioContext = null;
+    let musicBus = null;
+    let musicPlaying = false;
+    let beatTimer = null;
+    let beatIndex = 0;
+    let masterVolume = .65;
+    const musicButton = document.querySelector('#music');
+    const volumeSlider = document.querySelector('#volume');
+    const volumeValue = document.querySelector('#volume-value');
+
+    function buildMusic() {
+      audioContext = new AudioContext();
+      musicBus = audioContext.createGain();
+      musicBus.gain.value = .22 * masterVolume;
+      const compressor = audioContext.createDynamicsCompressor();
+      musicBus.connect(compressor).connect(audioContext.destination);
+
+      [55, 82.41, 110, 164.81].forEach((frequency, index) => {
+        const oscillator = audioContext.createOscillator();
+        const filter = audioContext.createBiquadFilter();
+        const gain = audioContext.createGain();
+        oscillator.type = index === 0 ? 'sine' : 'triangle';
+        oscillator.frequency.value = frequency;
+        filter.type = 'lowpass';
+        filter.frequency.value = 520 + index * 180;
+        gain.gain.value = index === 0 ? .22 : .045;
+        oscillator.connect(filter).connect(gain).connect(musicBus);
+        oscillator.start();
+      });
+
+      beatTimer = setInterval(() => {
+        if (!musicPlaying || audioContext.state !== 'running') return;
+        const now = audioContext.currentTime;
+        if (beatIndex % 4 === 0 || beatIndex % 4 === 2) {
+          const kick = audioContext.createOscillator();
+          const kickGain = audioContext.createGain();
+          kick.frequency.setValueAtTime(120, now);
+          kick.frequency.exponentialRampToValueAtTime(46, now + .16);
+          kickGain.gain.setValueAtTime(.55, now);
+          kickGain.gain.exponentialRampToValueAtTime(.001, now + .2);
+          kick.connect(kickGain).connect(musicBus);
+          kick.start(now); kick.stop(now + .21);
+        }
+        if (beatIndex % 2 === 1) {
+          const hatBuffer = audioContext.createBuffer(1, audioContext.sampleRate * .04, audioContext.sampleRate);
+          const data = hatBuffer.getChannelData(0);
+          for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+          const hat = audioContext.createBufferSource();
+          const hatGain = audioContext.createGain();
+          hat.buffer = hatBuffer;
+          hatGain.gain.setValueAtTime(.09, now);
+          hatGain.gain.exponentialRampToValueAtTime(.001, now + .04);
+          hat.connect(hatGain).connect(musicBus);
+          hat.start(now);
+        }
+        beatIndex++;
+      }, 250);
+    }
+
+    musicButton.addEventListener('click', async () => {
+      if (!audioContext) buildMusic();
+      if (musicPlaying) {
+        await audioContext.suspend();
+        musicPlaying = false;
+        musicButton.textContent = '▶ Play music';
+        soundUniforms.uActivity.value = .16;
+      } else {
+        await audioContext.resume();
+        musicPlaying = true;
+        musicButton.textContent = '❚❚ Pause music';
+        soundUniforms.uActivity.value = 1;
+      }
+    });
+
+    volumeSlider.addEventListener('input', () => {
+      masterVolume = Number(volumeSlider.value) / 100;
+      volumeValue.textContent = `${volumeSlider.value}%`;
+      soundUniforms.uVolume.value = masterVolume * 2;
+      if (musicBus && audioContext) {
+        musicBus.gain.setTargetAtTime(.22 * masterVolume, audioContext.currentTime, .035);
+      }
+    });
+
+    const grid = new THREE.GridHelper(12, 12, 0x865f3f, 0x865f3f);
+    grid.position.y = 0.006;
+    grid.material.opacity = 0.18;
+    grid.material.transparent = true;
+    room.add(grid);
+
+    const MAX_SPEAKERS = 8;
+    const soundUniforms = {
+      uTime: { value: 0 },
+      uActivity: { value: .16 },
+      uVolume: { value: masterVolume * 2 },
+      uSpeakerCount: { value: 0 },
+      uSpeakers: { value: Array.from({ length: MAX_SPEAKERS }, () => new THREE.Vector2()) },
+      uDirections: { value: Array.from({ length: MAX_SPEAKERS }, () => new THREE.Vector2(0, 1)) },
+      uRoom: { value: new THREE.Vector2(width, depth) }
+    };
+    const soundField = new THREE.Mesh(
+      new THREE.PlaneGeometry(width - .5, depth - .5, 1, 1),
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        uniforms: soundUniforms,
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          precision highp float;
+          #define MAX_SPEAKERS 8
+          uniform float uTime;
+          uniform float uActivity;
+          uniform float uVolume;
+          uniform int uSpeakerCount;
+          uniform vec2 uSpeakers[MAX_SPEAKERS];
+          uniform vec2 uDirections[MAX_SPEAKERS];
+          uniform vec2 uRoom;
+          varying vec2 vUv;
+
+          vec2 wave(vec2 point, vec2 source, vec2 direction, float gain) {
+            float distanceToSource = max(distance(point, source), .16);
+            float phase = distanceToSource * 5.2;
+            float level = gain / sqrt(distanceToSource + .35);
+            vec2 travelDirection = normalize(point - source);
+            // Cardioid-like pattern: strong at the front, reduced at the rear.
+            float facing = dot(travelDirection, normalize(direction));
+            float directivity = .12 + .88 * pow(.5 + .5 * facing, 1.7);
+            return vec2(cos(phase), sin(phase)) * level * directivity;
+          }
+
+          void main() {
+            vec2 point = (vUv - .5) * uRoom;
+            vec2 combined = vec2(0.0);
+            for (int i = 0; i < MAX_SPEAKERS; i++) {
+              if (i >= uSpeakerCount) break;
+              vec2 source = uSpeakers[i];
+              vec2 direction = uDirections[i];
+              combined += wave(point, source, direction, 1.0);
+              // First-order image sources mirror each speaker across every wall.
+              combined += wave(point, vec2(-uRoom.x - source.x, source.y), vec2(-direction.x, direction.y), .52);
+              combined += wave(point, vec2( uRoom.x - source.x, source.y), vec2(-direction.x, direction.y), .52);
+              combined += wave(point, vec2(source.x, -uRoom.y - source.y), vec2(direction.x, -direction.y), .52);
+              combined += wave(point, vec2(source.x,  uRoom.y - source.y), vec2(direction.x, -direction.y), .52);
+            }
+            float level = length(combined) / max(float(uSpeakerCount), 1.0) * uVolume;
+            float tooQuiet = 1.0 - smoothstep(.13, .3, level);
+            float tooLoud = smoothstep(.72, 1.18, level);
+            float poor = max(tooQuiet, tooLoud);
+            float caution = smoothstep(.04, .38, abs(level - .48));
+            vec3 goodColour = vec3(.08, .72, .28);
+            vec3 cautionColour = vec3(1.0, .63, .05);
+            vec3 poorColour = vec3(.92, .12, .08);
+            vec3 colour = mix(goodColour, cautionColour, caution);
+            colour = mix(colour, poorColour, poor);
+            colour *= .9 + .1 * sin(level * 16.0 - uTime * 5.4);
+            float edgeFade = smoothstep(0.0, .035, min(min(vUv.x, 1.0-vUv.x), min(vUv.y, 1.0-vUv.y)));
+            gl_FragColor = vec4(colour, .52 * edgeFade * (.72 + .28 * uActivity) * step(.5, float(uSpeakerCount)));
+          }
+        `
+      })
+    );
+    soundField.rotation.x = -Math.PI / 2;
+    soundField.position.y = .13;
+    soundField.renderOrder = 3;
+    room.add(soundField);
+
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x9b846f, 2.2));
+
+    const sun = new THREE.DirectionalLight(0xfff7e7, 3.1);
+    sun.position.set(5, 12, 8);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.left = -10;
+    sun.shadow.camera.right = 10;
+    sun.shadow.camera.top = 10;
+    sun.shadow.camera.bottom = -10;
+    scene.add(sun);
+
+    function resize() {
+      const aspect = innerWidth / innerHeight;
+      const viewHeight = 12;
+      camera.left = -viewHeight * aspect / 2;
+      camera.right = viewHeight * aspect / 2;
+      camera.top = viewHeight / 2;
+      camera.bottom = -viewHeight / 2;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    }
+    addEventListener('resize', resize);
+    resize();
+
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let pointerDown = null;
+    let draggingObject = null;
+    const lastValidPosition = new THREE.Vector3();
+    const dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const dragPoint = new THREE.Vector3();
+    const dragOffset = new THREE.Vector3();
+
+    function updatePointer(event) {
+      const bounds = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((event.clientX - bounds.left) / bounds.width) * 2 - 1;
+      pointer.y = -((event.clientY - bounds.top) / bounds.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+    }
+
+    function movableRoot(object) {
+      let root = object;
+      while (root.parent && !root.userData.movable) root = root.parent;
+      return root.userData.movable ? root : null;
+    }
+
+    function keepInsideWalls(object) {
+      const inset = thickness + .08;
+      const minX = -width / 2 + inset;
+      const maxX = width / 2 - inset;
+      const minZ = -depth / 2 + inset;
+      const maxZ = depth / 2 - inset;
+      const bounds = new THREE.Box3().setFromObject(object);
+      if (bounds.min.x < minX) object.position.x += minX - bounds.min.x;
+      if (bounds.max.x > maxX) object.position.x -= bounds.max.x - maxX;
+      if (bounds.min.z < minZ) object.position.z += minZ - bounds.min.z;
+      if (bounds.max.z > maxZ) object.position.z -= bounds.max.z - maxZ;
+    }
+
+    renderer.domElement.addEventListener('pointerdown', (event) => {
+      pointerDown = { x: event.clientX, y: event.clientY };
+      updatePointer(event);
+      const hit = raycaster.intersectObjects(movableObjects, true)[0];
+      if (!hit) return;
+      draggingObject = movableRoot(hit.object);
+      if (!draggingObject) return;
+      selectObject(draggingObject);
+      lastValidPosition.copy(draggingObject.position);
+      if (raycaster.ray.intersectPlane(dragPlane, dragPoint)) {
+        dragOffset.set(
+          draggingObject.position.x - dragPoint.x,
+          0,
+          draggingObject.position.z - dragPoint.z
+        );
+      }
+      controls.enabled = false;
+      renderer.domElement.setPointerCapture(event.pointerId);
+    });
+
+    renderer.domElement.addEventListener('pointerup', (event) => {
+      if (!pointerDown) return;
+      const movement = Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y);
+      pointerDown = null;
+      if (draggingObject) {
+        draggingObject = null;
+        controls.enabled = true;
+        if (renderer.domElement.hasPointerCapture(event.pointerId)) renderer.domElement.releasePointerCapture(event.pointerId);
+        if (movement > 5) return;
+      } else if (movement > 5) return;
+
+      updatePointer(event);
+      const objectHit = raycaster.intersectObjects(movableObjects, true)[0];
+      if (objectHit) {
+        const root = movableRoot(objectHit.object);
+        if (root.userData.movable) selectObject(root);
+        return;
+      }
+
+      const hit = raycaster.intersectObjects(clickableWalls, false)[0];
+      if (!hit) { selectObject(null); return; }
+
+      const selectedWall = hit.object;
+      selectedWall.userData.hidden = !selectedWall.userData.hidden;
+      selectedWall.material.opacity = selectedWall.userData.hidden ? 0.12 : 1;
+      selectedWall.material.depthWrite = !selectedWall.userData.hidden;
+      selectedWall.castShadow = !selectedWall.userData.hidden;
+      renderer.domElement.style.cursor = selectedWall.userData.hidden ? 'zoom-in' : 'grab';
+    });
+
+    renderer.domElement.addEventListener('pointermove', (event) => {
+      updatePointer(event);
+      if (draggingObject && raycaster.ray.intersectPlane(dragPlane, dragPoint)) {
+        const targetX = dragPoint.x + dragOffset.x;
+        const targetZ = dragPoint.z + dragOffset.z;
+        const startX = lastValidPosition.x;
+        const startZ = lastValidPosition.z;
+        const distance = Math.hypot(targetX - startX, targetZ - startZ);
+        const steps = Math.max(1, Math.ceil(distance / .1));
+        for (let step = 1; step <= steps; step++) {
+          const amount = step / steps;
+          draggingObject.position.x = THREE.MathUtils.lerp(startX, targetX, amount);
+          draggingObject.position.z = THREE.MathUtils.lerp(startZ, targetZ, amount);
+          keepInsideWalls(draggingObject);
+          if (collidesWithAnother(draggingObject)) {
+            draggingObject.position.copy(lastValidPosition);
+            break;
+          }
+          lastValidPosition.copy(draggingObject.position);
+        }
+        renderer.domElement.style.cursor = 'grabbing';
+        return;
+      }
+      if (event.buttons) return;
+      renderer.domElement.style.cursor = raycaster.intersectObjects(clickableWalls, false).length ? 'pointer' : 'grab';
+    });
+
+    function acousticLevelAt(point, speakers) {
+      if (!speakers.length) return 0;
+      let real = 0;
+      let imaginary = 0;
+
+      function addWave(sourceX, sourceZ, directionX, directionZ, gain) {
+        const offsetX = point.x - sourceX;
+        const offsetZ = point.z - sourceZ;
+        const distance = Math.max(Math.hypot(offsetX, offsetZ), .16);
+        const facing = (offsetX * directionX + offsetZ * directionZ) / distance;
+        const directivity = .12 + .88 * Math.pow(.5 + .5 * facing, 1.7);
+        const level = gain * directivity / Math.sqrt(distance + .35);
+        const phase = distance * 5.2;
+        real += Math.cos(phase) * level;
+        imaginary += Math.sin(phase) * level;
+      }
+
+      speakers.forEach(speaker => {
+        const sourceX = speaker.position.x;
+        const sourceZ = speaker.position.z;
+        const directionX = Math.sin(speaker.rotation.y);
+        const directionZ = Math.cos(speaker.rotation.y);
+        addWave(sourceX, sourceZ, directionX, directionZ, 1);
+        addWave(-width - sourceX, sourceZ, -directionX, directionZ, .52);
+        addWave(width - sourceX, sourceZ, -directionX, directionZ, .52);
+        addWave(sourceX, -depth - sourceZ, directionX, -directionZ, .52);
+        addWave(sourceX, depth - sourceZ, directionX, -directionZ, .52);
+      });
+
+      return Math.hypot(real, imaginary) / speakers.length * masterVolume * 2;
+    }
+
+    function experienceColour(level) {
+      if (level < .22 || level > .95) return 0xef4f43;
+      if (level < .32 || level > .72) return 0xffb52e;
+      return 0x35c96f;
+    }
+
+    const animationClock = new THREE.Clock();
+    renderer.setAnimationLoop(() => {
+      controls.update();
+      if (selectionHelper) selectionHelper.update();
+      const delta = Math.min(animationClock.getDelta(), .05);
+      if (musicPlaying) soundUniforms.uTime.value += delta;
+      const speakers = movableObjects.filter(object => object.name === 'Speaker').slice(0, MAX_SPEAKERS);
+      soundUniforms.uSpeakerCount.value = speakers.length;
+      speakers.forEach((speaker, index) => {
+        soundUniforms.uSpeakers.value[index].set(speaker.position.x, speaker.position.z);
+        soundUniforms.uDirections.value[index].set(Math.sin(speaker.rotation.y), Math.cos(speaker.rotation.y));
+      });
+      const flash = .14 + .22 * (.5 + .5 * Math.sin(soundUniforms.uTime.value * 4.2));
+      movableObjects.filter(object => object.name === 'Person').forEach(person => {
+        const material = person.userData.experienceMaterial;
+        if (musicPlaying) {
+          const colour = experienceColour(acousticLevelAt(person.position, speakers));
+          material.color.setHex(colour);
+          material.emissive.setHex(colour);
+          material.emissiveIntensity = flash;
+        } else {
+          material.color.setHex(person.userData.originalClothingColour);
+          material.emissiveIntensity = 0;
+        }
+      });
+      renderer.render(scene, camera);
+    });
+  </script>
+</body>
+</html>
